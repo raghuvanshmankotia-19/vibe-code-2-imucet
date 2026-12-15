@@ -1,0 +1,6 @@
+{
+  "name": "IMU-CET 2026 Portal",
+  "description": "IMU-CET 2026 Syllabus Explorer & Topic-Wise Practice Portal with 40 topics, 800 questions, voice input, and 7-year PYQ takeaways.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

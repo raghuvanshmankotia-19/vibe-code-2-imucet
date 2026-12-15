@@ -1,0 +1,594 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Header } from './components/Header';
+import { QuestionCard } from './components/QuestionCard';
+import { ResultBanner } from './components/ResultBanner';
+import { SevenYearTakeaways } from './components/SevenYearTakeaways';
+import { Sidebar } from './components/Sidebar';
+import { SyllabusModal } from './components/SyllabusModal';
+import { SYLLABUS_DATA } from './data/syllabusData';
+import type {
+  EvaluationItem,
+  SubjectColor,
+  ToastColor,
+  TopicMasteryRecord,
+  TopicResponseState,
+} from './types/syllabus';
+
+const STORAGE_KEY = 'imucet_2026_mastery_v2';
+const LETTERS = ['A', 'B', 'C', 'D'];
+
+const SUBJECT_BADGE_CLASS: Record<SubjectColor, string> = {
+  cyan: 'bg-cyan-100 text-cyan-800',
+  blue: 'bg-blue-100 text-blue-800',
+  purple: 'bg-purple-100 text-purple-800',
+  emerald: 'bg-emerald-100 text-emerald-800',
+  amber: 'bg-amber-100 text-amber-800',
+};
+
+const TOAST_COLOR_CLASS: Record<ToastColor, string> = {
+  cyan: 'bg-cyan-50 border-cyan-300 text-cyan-900',
+  amber: 'bg-amber-50 border-amber-300 text-amber-900',
+  rose: 'bg-rose-50 border-rose-300 text-rose-900',
+  emerald: 'bg-emerald-50 border-emerald-300 text-emerald-900',
+};
+
+interface SpeechRecognitionInstance {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onresult: ((event: SpeechRecognitionResultEvent) => void) | null;
+  onerror: ((event: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+interface SpeechRecognitionResultEvent {
+  resultIndex: number;
+  results: ArrayLike<{
+    0: { transcript: string };
+  }>;
+}
+
+type SpeechRecognitionConstructor = new () => SpeechRecognitionInstance;
+
+function createEmptyTopicState(): TopicResponseState {
+  return {
+    answers: {},
+    submitted: false,
+    score: 0,
+    imuNetScore: 0,
+    wrongCount: 0,
+    unattemptedCount: 0,
+    results: [],
+  };
+}
+
+function normalizeText(str: string): string {
+  return String(str || '')
+    .toLowerCase()
+    .trim()
+    .replace(/['’]/g, "'")
+    .replace(/[.,!?;:()]/g, '')
+    .replace(/\s+/g, ' ');
+}
+
+function parseFracOrNum(s: string): number | null {
+  if (/^-?\d+(\.\d+)?$/.test(s)) return parseFloat(s);
+  const m = s.match(/^(-?\d+)\s*\/\s*(\d+)$/);
+  if (m && parseFloat(m[2]) !== 0) return parseFloat(m[1]) / parseFloat(m[2]);
+  return null;
+}
+
+function evaluateWrittenAnswer(userRaw: string, acceptedList: string[]): boolean {
+  const userNorm = normalizeText(userRaw);
+  if (!userNorm) return false;
+  const userNum = parseFracOrNum(userNorm);
+
+  for (const acc of acceptedList) {
+    const accNorm = normalizeText(acc);
+    if (userNorm === accNorm) return true;
+    const accNum = parseFracOrNum(accNorm);
+    if (userNum !== null && accNum !== null && Math.abs(userNum - accNum) < 1e-4) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function loadMastery(): Record<string, TopicMasteryRecord> {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, TopicMasteryRecord>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export default function App() {
+  const [activeSubjectIdx, setActiveSubjectIdx] = useState(0);
+  const [activeTopicIdx, setActiveTopicIdx] = useState(0);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
+  const [isSyllabusModalOpen, setIsSyllabusModalOpen] = useState(false);
+  const [userResponses, setUserResponses] = useState<Record<string, TopicResponseState>>({});
+  const [topicMastery, setTopicMastery] = useState<Record<string, TopicMasteryRecord>>(loadMastery);
+  const [toast, setToast] = useState<{ msg: string; color: ToastColor } | null>(null);
+  const [activeMicQIndex, setActiveMicQIndex] = useState<number | null>(null);
+
+  const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
+
+  const currentSubject = SYLLABUS_DATA[activeSubjectIdx];
+  const currentTopic = currentSubject.topics[activeTopicIdx];
+  const topicState = userResponses[currentTopic.id] ?? createEmptyTopicState();
+  const totalQuestions = currentTopic.questions.length;
+
+  const { totalTopics, masteredCount } = useMemo(() => {
+    let total = 0;
+    let mastered = 0;
+    SYLLABUS_DATA.forEach((subj) => {
+      subj.topics.forEach((t) => {
+        total++;
+        if (topicMastery[t.id]?.bestScore === t.questions.length) {
+          mastered++;
+        }
+      });
+    });
+    return { totalTopics: total, masteredCount: mastered };
+  }, [topicMastery]);
+
+  const answeredCount = useMemo(() => {
+    let count = 0;
+    currentTopic.questions.forEach((q, idx) => {
+      const val = topicState.answers[idx];
+      if (q.type === 'mcq' && typeof val === 'number') count++;
+      if (q.type === 'text' && typeof val === 'string' && val.trim().length > 0) count++;
+    });
+    return count;
+  }, [currentTopic.questions, topicState.answers]);
+
+  const stopSpeechRecognition = useCallback(() => {
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // Ignore stop errors if recognition already ended
+      }
+      recognitionRef.current = null;
+    }
+    setActiveMicQIndex(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
+    };
+  }, []);
+
+  const showToast = useCallback((msg: string, color: ToastColor = 'cyan') => {
+    setToast({ msg, color });
+  }, []);
+
+  const updateTopicAnswer = useCallback(
+    (topicId: string, qIdx: number, value: number | string) => {
+      setUserResponses((prev) => {
+        const existing = prev[topicId] ?? createEmptyTopicState();
+        if (existing.submitted) return prev;
+        return {
+          ...prev,
+          [topicId]: {
+            ...existing,
+            answers: {
+              ...existing.answers,
+              [qIdx]: value,
+            },
+          },
+        };
+      });
+    },
+    []
+  );
+
+  const handleSelectTopic = useCallback(
+    (sIdx: number, tIdx: number) => {
+      stopSpeechRecognition();
+      setActiveSubjectIdx(sIdx);
+      setActiveTopicIdx(tIdx);
+      setIsMobileSidebarOpen(false);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [stopSpeechRecognition]
+  );
+
+  const handleSelectMcq = useCallback(
+    (qIdx: number, oIdx: number) => {
+      updateTopicAnswer(currentTopic.id, qIdx, oIdx);
+    },
+    [currentTopic.id, updateTopicAnswer]
+  );
+
+  const handleChangeText = useCallback(
+    (qIdx: number, value: string) => {
+      updateTopicAnswer(currentTopic.id, qIdx, value);
+    },
+    [currentTopic.id, updateTopicAnswer]
+  );
+
+  const handleToggleMic = useCallback(
+    (qIdx: number) => {
+      const win = window as unknown as {
+        SpeechRecognition?: SpeechRecognitionConstructor;
+        webkitSpeechRecognition?: SpeechRecognitionConstructor;
+      };
+      const SpeechRecognitionCtor = win.SpeechRecognition || win.webkitSpeechRecognition;
+
+      if (!SpeechRecognitionCtor) {
+        showToast(
+          'Speech-to-Text is not supported in this browser. Please type your answer in the text box.',
+          'amber'
+        );
+        return;
+      }
+
+      if (activeMicQIndex === qIdx) {
+        stopSpeechRecognition();
+        return;
+      }
+
+      stopSpeechRecognition();
+
+      try {
+        const recognition = new SpeechRecognitionCtor();
+        recognition.lang = 'en-IN';
+        recognition.interimResults = true;
+        recognition.maxAlternatives = 1;
+
+        recognitionRef.current = recognition;
+        setActiveMicQIndex(qIdx);
+
+        const targetTopicId = currentTopic.id;
+
+        recognition.onresult = (event) => {
+          let transcript = '';
+          for (let i = event.resultIndex; i < event.results.length; i++) {
+            transcript += event.results[i][0].transcript;
+          }
+          const cleaned = transcript.trim().replace(/\.$/, '');
+          updateTopicAnswer(targetTopicId, qIdx, cleaned);
+        };
+
+        recognition.onerror = (event) => {
+          showToast(
+            `Microphone error (${event.error}). You can type your answer directly in the box.`,
+            'rose'
+          );
+          stopSpeechRecognition();
+        };
+
+        recognition.onend = () => {
+          recognitionRef.current = null;
+          setActiveMicQIndex(null);
+        };
+
+        recognition.start();
+      } catch {
+        showToast(
+          'Unable to access microphone. Please check browser permissions or type your answer.',
+          'rose'
+        );
+        stopSpeechRecognition();
+      }
+    },
+    [activeMicQIndex, currentTopic.id, showToast, stopSpeechRecognition, updateTopicAnswer]
+  );
+
+  const handleSubmitTest = useCallback(() => {
+    stopSpeechRecognition();
+
+    let correctCount = 0;
+    let wrongCount = 0;
+    let unattemptedCount = 0;
+    const results: EvaluationItem[] = [];
+
+    currentTopic.questions.forEach((qObj, idx) => {
+      const rawAns = topicState.answers[idx];
+      let isCorrect = false;
+      let userDisplay = 'Not Answered';
+      let correctDisplay = '';
+
+      if (qObj.type === 'mcq') {
+        correctDisplay = `${LETTERS[qObj.ans]}. ${qObj.opts[qObj.ans]}`;
+        if (typeof rawAns === 'number') {
+          userDisplay = `${LETTERS[rawAns]}. ${qObj.opts[rawAns]}`;
+          if (rawAns === qObj.ans) {
+            isCorrect = true;
+            correctCount++;
+          } else {
+            wrongCount++;
+          }
+        } else {
+          unattemptedCount++;
+        }
+      } else {
+        correctDisplay = qObj.displayAns;
+        if (typeof rawAns === 'string' && rawAns.trim().length > 0) {
+          userDisplay = rawAns.trim();
+          if (evaluateWrittenAnswer(rawAns, qObj.accepted)) {
+            isCorrect = true;
+            correctCount++;
+          } else {
+            wrongCount++;
+          }
+        } else {
+          unattemptedCount++;
+        }
+      }
+
+      results.push({
+        qNum: idx + 1,
+        isCorrect,
+        userDisplay,
+        correctDisplay,
+        concept: qObj.concept,
+      });
+    });
+
+    const imuNetScore = correctCount * 1 - wrongCount * 0.25;
+
+    setUserResponses((prev) => ({
+      ...prev,
+      [currentTopic.id]: {
+        answers: topicState.answers,
+        submitted: true,
+        score: correctCount,
+        imuNetScore,
+        wrongCount,
+        unattemptedCount,
+        results,
+      },
+    }));
+
+    setTopicMastery((prev) => {
+      const prevRecord = prev[currentTopic.id];
+      const next: Record<string, TopicMasteryRecord> = {
+        ...prev,
+        [currentTopic.id]: {
+          bestScore: Math.max(prevRecord?.bestScore ?? 0, correctCount),
+          attempts: (prevRecord?.attempts ?? 0) + 1,
+        },
+      };
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
+
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [currentTopic, stopSpeechRecognition, topicState.answers]);
+
+  const handleResetTest = useCallback(() => {
+    stopSpeechRecognition();
+    setUserResponses((prev) => ({
+      ...prev,
+      [currentTopic.id]: createEmptyTopicState(),
+    }));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [currentTopic.id, stopSpeechRecognition]);
+
+  const handleGoToNextTopic = useCallback(() => {
+    if (activeTopicIdx + 1 < currentSubject.topics.length) {
+      handleSelectTopic(activeSubjectIdx, activeTopicIdx + 1);
+    } else if (activeSubjectIdx + 1 < SYLLABUS_DATA.length) {
+      handleSelectTopic(activeSubjectIdx + 1, 0);
+    } else {
+      handleSelectTopic(0, 0);
+      showToast('You reached the end of the syllabus! Looping back to Physics Topic 1.', 'emerald');
+    }
+  }, [activeSubjectIdx, activeTopicIdx, currentSubject.topics.length, handleSelectTopic, showToast]);
+
+  const masteryRecord = topicMastery[currentTopic.id];
+  let statusPillText = 'Untested';
+  let statusPillClass = 'bg-slate-100 text-slate-600';
+  if (masteryRecord?.bestScore === totalQuestions) {
+    statusPillText = `Mastered (${totalQuestions}/${totalQuestions})`;
+    statusPillClass = 'bg-emerald-100 text-emerald-800';
+  } else if (masteryRecord) {
+    statusPillText = `Best: ${masteryRecord.bestScore}/${totalQuestions} • Needs Revision`;
+    statusPillClass = 'bg-amber-100 text-amber-800';
+  }
+
+  return (
+    <div className="min-h-screen flex flex-col">
+      <Header
+        masteredCount={masteredCount}
+        totalTopics={totalTopics}
+        onToggleMobileSidebar={() => setIsMobileSidebarOpen((v) => !v)}
+        onOpenSyllabusModal={() => setIsSyllabusModalOpen(true)}
+      />
+
+      {/* MAIN WORKSPACE LAYOUT */}
+      <div className="flex-1 max-w-[1440px] w-full mx-auto flex relative">
+        <Sidebar
+          subjects={SYLLABUS_DATA}
+          activeSubjectIdx={activeSubjectIdx}
+          activeTopicIdx={activeTopicIdx}
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          topicMastery={topicMastery}
+          isOpenMobile={isMobileSidebarOpen}
+          onCloseMobile={() => setIsMobileSidebarOpen(false)}
+          onSelectTopic={handleSelectTopic}
+        />
+
+        {/* RIGHT CONTENT: INTERACTIVE 20-QUESTION PRACTICE ARENA */}
+        <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8">
+          {/* Toast / Notification Bar */}
+          {toast && (
+            <div
+              className={`mb-4 p-3.5 rounded-xl border text-sm font-medium flex items-center justify-between shadow-sm ${
+                TOAST_COLOR_CLASS[toast.color]
+              }`}
+            >
+              <span>{toast.msg}</span>
+              <button
+                type="button"
+                onClick={() => setToast(null)}
+                className="ml-3 text-xs font-bold underline cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          {/* Active Topic Header Card */}
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 sm:p-6 mb-6">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div>
+                <div className="flex flex-wrap items-center gap-2 mb-2">
+                  <span
+                    className={`px-2.5 py-1 rounded-lg text-xs font-bold uppercase tracking-wider ${
+                      SUBJECT_BADGE_CLASS[currentSubject.color]
+                    }`}
+                  >
+                    {currentSubject.name}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-100 text-slate-600">
+                    Section Weightage: {currentSubject.weightage}
+                  </span>
+                  <span className={`px-2.5 py-1 rounded-lg text-xs font-bold ${statusPillClass}`}>
+                    {statusPillText}
+                  </span>
+                </div>
+                <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900">
+                  {currentTopic.title}
+                </h2>
+                <p className="text-sm text-slate-600 mt-1">{currentTopic.desc}</p>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleResetTest}
+                  className="px-3.5 py-2 rounded-xl border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs sm:text-sm font-semibold transition cursor-pointer"
+                >
+                  Reset Answers
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSubmitTest}
+                  className="px-4 py-2 rounded-xl bg-[#0b1f3a] hover:bg-slate-800 text-white text-xs sm:text-sm font-bold shadow-sm transition cursor-pointer"
+                >
+                  Submit Test
+                </button>
+              </div>
+            </div>
+
+            {/* Live Completion Progress Bar for Current 20 Questions */}
+            <div className="mt-5 pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-xs text-slate-600">
+                <span className="font-semibold">Answered:</span>
+                <span className="font-extrabold text-cyan-700">
+                  {answeredCount} / {totalQuestions}
+                </span>
+                <span className="text-slate-400">•</span>
+                <span>Includes Clickable MCQs &amp; Voice/Text Written Answers</span>
+              </div>
+              <div className="w-full sm:w-56 bg-slate-200 rounded-full h-2 overflow-hidden">
+                <div
+                  className="bg-cyan-500 h-2 rounded-full transition-all duration-300"
+                  style={{ width: `${(answeredCount / totalQuestions) * 100}%` }}
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* SCORE & DIAGNOSTIC RESULT BANNER (Shown after Submit) */}
+          {topicState.submitted && (
+            <ResultBanner
+              state={topicState}
+              totalQuestions={totalQuestions}
+              onNextTopic={handleGoToNextTopic}
+              onResetTest={handleResetTest}
+            />
+          )}
+
+          {/* 20 QUESTIONS LIST CONTAINER */}
+          <div className="space-y-5">
+            {currentTopic.questions.map((qObj, qIdx) => (
+              <QuestionCard
+                key={`${currentTopic.id}-${qIdx}`}
+                question={qObj}
+                index={qIdx}
+                userAnswer={topicState.answers[qIdx]}
+                submitted={topicState.submitted}
+                evalResult={topicState.submitted ? topicState.results[qIdx] ?? null : null}
+                isListening={activeMicQIndex === qIdx}
+                onSelectMcq={handleSelectMcq}
+                onChangeText={handleChangeText}
+                onToggleMic={handleToggleMic}
+              />
+            ))}
+          </div>
+
+          {/* BOTTOM SUBMIT BAR */}
+          <div className="mt-8 bg-white rounded-2xl border border-slate-200 p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <p className="text-sm font-bold text-slate-800">
+                Completed all {totalQuestions} questions for this topic?
+              </p>
+              <p className="text-xs text-slate-500">
+                Aim for {totalQuestions}/{totalQuestions} to unlock mastery badge and advance to the
+                next chapter.
+              </p>
+            </div>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={handleResetTest}
+                className="px-4 py-2.5 rounded-xl border border-slate-300 hover:bg-slate-100 text-slate-700 text-sm font-semibold transition cursor-pointer"
+              >
+                Clear &amp; Retry
+              </button>
+              <button
+                type="button"
+                onClick={handleSubmitTest}
+                className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-extrabold shadow-md transition flex items-center gap-2 cursor-pointer"
+              >
+                <span>Submit &amp; Analyze Score</span>
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth="2.5"
+                    d="M5 13l4 4L19 7"
+                  />
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          {/* LAST 7 YEARS IMU-CET (2019–2025) MOST IMPORTANT TAKEAWAYS CARD */}
+          <SevenYearTakeaways
+            topic={currentTopic}
+            subject={currentSubject}
+            isSubmitted={topicState.submitted}
+          />
+        </main>
+      </div>
+
+      {/* 2026 SYLLABUS & WEIGHTAGE GUIDE MODAL */}
+      <SyllabusModal
+        isOpen={isSyllabusModalOpen}
+        onClose={() => setIsSyllabusModalOpen(false)}
+      />
+    </div>
+  );
+}
