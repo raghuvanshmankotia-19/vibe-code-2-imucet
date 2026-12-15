@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AiDoubtWidget } from './components/AiDoubtWidget';
+import type { ExternalDoubtRequest } from './components/AiDoubtWidget';
 import { Header } from './components/Header';
 import { QuestionCard } from './components/QuestionCard';
 import { ResultBanner } from './components/ResultBanner';
@@ -9,6 +11,7 @@ import { SYLLABUS_DATA } from './data/syllabusData';
 import type {
   EvaluationItem,
   SubjectColor,
+  SyllabusQuestion,
   ToastColor,
   TopicMasteryRecord,
   TopicResponseState,
@@ -115,6 +118,7 @@ export default function App() {
   const [topicMastery, setTopicMastery] = useState<Record<string, TopicMasteryRecord>>(loadMastery);
   const [toast, setToast] = useState<{ msg: string; color: ToastColor } | null>(null);
   const [activeMicQIndex, setActiveMicQIndex] = useState<number | null>(null);
+  const [externalDoubt, setExternalDoubt] = useState<ExternalDoubtRequest | null>(null);
 
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
 
@@ -394,6 +398,23 @@ export default function App() {
     }
   }, [activeSubjectIdx, activeTopicIdx, currentSubject.topics.length, handleSelectTopic, showToast]);
 
+  const handleAskAiForQuestion = useCallback((question: SyllabusQuestion, qIdx: number) => {
+    const optionsText =
+      question.type === 'mcq'
+        ? `\nOptions:\n${question.opts.map((opt, idx) => `${LETTERS[idx]}. ${opt}`).join('\n')}`
+        : '';
+    const prompt = `Please give me the complete step-by-step solution in easy language for Q${qIdx + 1}:\n\n${question.q}${optionsText}`;
+    setExternalDoubt({
+      id: Date.now(),
+      prompt,
+      questionSummary: `Q${qIdx + 1}: ${question.q} (Concept: ${question.concept})`,
+    });
+  }, []);
+
+  const handleConsumeExternalDoubt = useCallback(() => {
+    setExternalDoubt(null);
+  }, []);
+
   const masteryRecord = topicMastery[currentTopic.id];
   let statusPillText = 'Untested';
   let statusPillClass = 'bg-slate-100 text-slate-600';
@@ -534,6 +555,7 @@ export default function App() {
                 onSelectMcq={handleSelectMcq}
                 onChangeText={handleChangeText}
                 onToggleMic={handleToggleMic}
+                onAskAi={handleAskAiForQuestion}
               />
             ))}
           </div>
@@ -588,6 +610,15 @@ export default function App() {
       <SyllabusModal
         isOpen={isSyllabusModalOpen}
         onClose={() => setIsSyllabusModalOpen(false)}
+      />
+
+      {/* FLOATING AI DOUBT SOLVER */}
+      <AiDoubtWidget
+        subjectName={currentSubject.name}
+        currentTopic={currentTopic}
+        currentAnswers={topicState.answers}
+        externalRequest={externalDoubt}
+        onConsumeExternalRequest={handleConsumeExternalDoubt}
       />
     </div>
   );

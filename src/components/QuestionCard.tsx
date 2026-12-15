@@ -1,3 +1,4 @@
+import { Sparkles } from 'lucide-react';
 import type { EvaluationItem, SyllabusQuestion } from '../types/syllabus';
 
 interface QuestionCardProps {
@@ -10,6 +11,7 @@ interface QuestionCardProps {
   onSelectMcq: (qIdx: number, oIdx: number) => void;
   onChangeText: (qIdx: number, value: string) => void;
   onToggleMic: (qIdx: number) => void;
+  onAskAi: (question: SyllabusQuestion, qIdx: number) => void;
 }
 
 const LETTERS = ['A', 'B', 'C', 'D'];
@@ -24,6 +26,7 @@ export function QuestionCard({
   onSelectMcq,
   onChangeText,
   onToggleMic,
+  onAskAi,
 }: QuestionCardProps) {
   let cardBorder = 'border-slate-200';
   if (evalResult) {
@@ -35,11 +38,11 @@ export function QuestionCard({
   return (
     <div className={`bg-white rounded-2xl border-2 ${cardBorder} p-5 shadow-xs transition`}>
       <div className="flex items-start justify-between gap-3">
-        <div className="flex items-start gap-3">
+        <div className="flex items-start gap-3 min-w-0">
           <span className="w-7 h-7 rounded-lg bg-[#0b1f3a] text-white font-extrabold text-xs flex items-center justify-center shrink-0 mt-0.5">
             Q{index + 1}
           </span>
-          <div>
+          <div className="min-w-0">
             <span className="inline-block text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-slate-100 text-slate-600 mb-1.5">
               {question.type === 'mcq'
                 ? 'Multiple Choice Question'
@@ -50,6 +53,15 @@ export function QuestionCard({
             </h3>
           </div>
         </div>
+        <button
+          type="button"
+          onClick={() => onAskAi(question, index)}
+          title="Ask AI for complete easy step-by-step solution"
+          className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-cyan-200 bg-cyan-50 hover:bg-cyan-100 text-cyan-900 text-xs font-bold transition cursor-pointer"
+        >
+          <Sparkles className="w-3.5 h-3.5 text-cyan-600" />
+          <span className="hidden sm:inline">Ask AI</span>
+        </button>
       </div>
 
       {question.type === 'mcq' ? (
