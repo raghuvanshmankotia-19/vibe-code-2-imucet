@@ -161,28 +161,47 @@ export function AiDoubtWidget({
       abortRef.current = controller;
 
       try {
-        const res = await fetch('/api/doubt', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            messages: historyToSend,
-            context: {
-              subject: subjectName,
-              topic: topicTitle,
-              question: activeQuestionCtx,
-              pageQuestions,
-            },
-          }),
+        const requestPayload = JSON.stringify({
+          messages: historyToSend,
+          context: {
+            subject: subjectName,
+            topic: topicTitle,
+            question: activeQuestionCtx,
+            pageQuestions,
+          },
         });
 
+        const fetchDoubt = () =>
+          fetch('/api/doubt', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: requestPayload,
+          });
+
+        let res: Response;
+        try {
+          res = await fetchDoubt();
+          if (res.status === 502 || res.status === 503 || res.status === 504) {
+            await new Promise((r) => setTimeout(r, 1200));
+            res = await fetchDoubt();
+          }
+        } catch (firstNetErr) {
+          if (firstNetErr instanceof Error && firstNetErr.name === 'AbortError') throw firstNetErr;
+          await new Promise((r) => setTimeout(r, 1200));
+          res = await fetchDoubt();
+        }
+
         if (!res.ok) {
-          let errMsg = 'Could not reach the AI Doubt Solver. Please try again.';
+          let errMsg = `AI Doubt Solver returned HTTP ${res.status}. Please try again.`;
           try {
             const errJson = (await res.json()) as { error?: string };
             if (errJson.error) errMsg = errJson.error;
           } catch {
-            // Keep fallback error
+            if (res.status === 404 || res.status === 405) {
+              errMsg =
+                'AI Doubt Solver API (/api/doubt) is not active on this host. Make sure the backend server and GEMINI_API_KEY are configured.';
+            }
           }
           setMessages((prev) =>
             prev.map((m) => (m.id === assistantId ? { ...m, text: errMsg, isError: true } : m))
