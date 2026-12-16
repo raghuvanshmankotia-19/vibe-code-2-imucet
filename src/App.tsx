@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Analytics } from '@vercel/analytics/react';
 import { AiDoubtWidget } from './components/AiDoubtWidget';
 import type { ExternalDoubtRequest } from './components/AiDoubtWidget';
 import { Header } from './components/Header';
@@ -620,6 +621,9 @@ export default function App() {
         externalRequest={externalDoubt}
         onConsumeExternalRequest={handleConsumeExternalDoubt}
       />
+
+      {/* VERCEL WEB ANALYTICS */}
+      <Analytics />
     </div>
   );
 }
