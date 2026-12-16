@@ -5,6 +5,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { handleDoubtRequest } from './api/doubt.ts';
+import { handleGenerateQuestionsRequest } from './api/generate-questions.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -22,6 +23,10 @@ async function startServer() {
 
   app.post('/api/doubt', (req: Request, res: Response) => {
     void handleDoubtRequest(req, res);
+  });
+
+  app.post('/api/generate-questions', (req: Request, res: Response) => {
+    void handleGenerateQuestionsRequest(req, res);
   });
 
   // Ensure JSON body parse errors return JSON instead of HTML

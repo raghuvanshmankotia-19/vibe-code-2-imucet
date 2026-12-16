@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Loader2, Sparkles } from 'lucide-react';
 import { AiDoubtWidget } from './components/AiDoubtWidget';
 import type { ExternalDoubtRequest } from './components/AiDoubtWidget';
 import { Header } from './components/Header';
@@ -7,6 +8,7 @@ import { ResultBanner } from './components/ResultBanner';
 import { SevenYearTakeaways } from './components/SevenYearTakeaways';
 import { Sidebar } from './components/Sidebar';
 import { SyllabusModal } from './components/SyllabusModal';
+import { EXTRA_TOPIC_VARIANTS } from './data/extraVariants';
 import { SYLLABUS_DATA } from './data/syllabusData';
 import type {
   EvaluationItem,
@@ -18,6 +20,7 @@ import type {
 } from './types/syllabus';
 
 const STORAGE_KEY = 'imucet_2026_mastery_v2';
+const AI_SETS_STORAGE_KEY = 'imucet_2026_ai_sets_v1';
 const LETTERS = ['A', 'B', 'C', 'D'];
 
 const SUBJECT_BADGE_CLASS: Record<SubjectColor, string> = {
@@ -108,9 +111,22 @@ function loadMastery(): Record<string, TopicMasteryRecord> {
   }
 }
 
+function loadAiGeneratedSets(): Record<string, SyllabusQuestion[][]> {
+  try {
+    const raw = localStorage.getItem(AI_SETS_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, SyllabusQuestion[][]>) : {};
+  } catch {
+    return {};
+  }
+}
+
 export default function App() {
   const [activeSubjectIdx, setActiveSubjectIdx] = useState(0);
   const [activeTopicIdx, setActiveTopicIdx] = useState(0);
+  const [selectedVariantByTopic, setSelectedVariantByTopic] = useState<Record<string, number>>({});
+  const [aiGeneratedSets, setAiGeneratedSets] =
+    useState<Record<string, SyllabusQuestion[][]>>(loadAiGeneratedSets);
+  const [isGeneratingSet, setIsGeneratingSet] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [isSyllabusModalOpen, setIsSyllabusModalOpen] = useState(false);
@@ -124,8 +140,27 @@ export default function App() {
 
   const currentSubject = SYLLABUS_DATA[activeSubjectIdx];
   const currentTopic = currentSubject.topics[activeTopicIdx];
-  const topicState = userResponses[currentTopic.id] ?? createEmptyTopicState();
-  const totalQuestions = currentTopic.questions.length;
+
+  const predefinedExtraSets = EXTRA_TOPIC_VARIANTS[currentTopic.id] ?? [];
+  const aiExtraSets = aiGeneratedSets[currentTopic.id] ?? [];
+  const topicQuestionSets = useMemo(
+    () => [currentTopic.questions, ...predefinedExtraSets, ...aiExtraSets],
+    [aiExtraSets, currentTopic.questions, predefinedExtraSets]
+  );
+
+  const rawVariantIdx = selectedVariantByTopic[currentTopic.id] ?? 0;
+  const activeVariantIdx = rawVariantIdx < topicQuestionSets.length ? rawVariantIdx : 0;
+  const currentQuestions = topicQuestionSets[activeVariantIdx] ?? currentTopic.questions;
+  const currentVariantLabel =
+    activeVariantIdx === 0
+      ? 'Set 1 (Core)'
+      : activeVariantIdx <= predefinedExtraSets.length
+      ? `Set ${activeVariantIdx + 1}`
+      : `AI Set ${activeVariantIdx + 1}`;
+
+  const responseKey = `${currentTopic.id}::v${activeVariantIdx}`;
+  const topicState = userResponses[responseKey] ?? createEmptyTopicState();
+  const totalQuestions = currentQuestions.length;
 
   const { totalTopics, masteredCount } = useMemo(() => {
     let total = 0;
@@ -143,13 +178,13 @@ export default function App() {
 
   const answeredCount = useMemo(() => {
     let count = 0;
-    currentTopic.questions.forEach((q, idx) => {
+    currentQuestions.forEach((q, idx) => {
       const val = topicState.answers[idx];
       if (q.type === 'mcq' && typeof val === 'number') count++;
       if (q.type === 'text' && typeof val === 'string' && val.trim().length > 0) count++;
     });
     return count;
-  }, [currentTopic.questions, topicState.answers]);
+  }, [currentQuestions, topicState.answers]);
 
   const stopSpeechRecognition = useCallback(() => {
     if (recognitionRef.current) {
@@ -210,18 +245,29 @@ export default function App() {
     [stopSpeechRecognition]
   );
 
+  const handleSelectVariant = useCallback(
+    (vIdx: number) => {
+      stopSpeechRecognition();
+      setSelectedVariantByTopic((prev) => ({
+        ...prev,
+        [currentTopic.id]: vIdx,
+      }));
+    },
+    [currentTopic.id, stopSpeechRecognition]
+  );
+
   const handleSelectMcq = useCallback(
     (qIdx: number, oIdx: number) => {
-      updateTopicAnswer(currentTopic.id, qIdx, oIdx);
+      updateTopicAnswer(responseKey, qIdx, oIdx);
     },
-    [currentTopic.id, updateTopicAnswer]
+    [responseKey, updateTopicAnswer]
   );
 
   const handleChangeText = useCallback(
     (qIdx: number, value: string) => {
-      updateTopicAnswer(currentTopic.id, qIdx, value);
+      updateTopicAnswer(responseKey, qIdx, value);
     },
-    [currentTopic.id, updateTopicAnswer]
+    [responseKey, updateTopicAnswer]
   );
 
   const handleToggleMic = useCallback(
@@ -256,7 +302,7 @@ export default function App() {
         recognitionRef.current = recognition;
         setActiveMicQIndex(qIdx);
 
-        const targetTopicId = currentTopic.id;
+        const targetResponseKey = responseKey;
 
         recognition.onresult = (event) => {
           let transcript = '';
@@ -264,7 +310,7 @@ export default function App() {
             transcript += event.results[i][0].transcript;
           }
           const cleaned = transcript.trim().replace(/\.$/, '');
-          updateTopicAnswer(targetTopicId, qIdx, cleaned);
+          updateTopicAnswer(targetResponseKey, qIdx, cleaned);
         };
 
         recognition.onerror = (event) => {
@@ -289,7 +335,7 @@ export default function App() {
         stopSpeechRecognition();
       }
     },
-    [activeMicQIndex, currentTopic.id, showToast, stopSpeechRecognition, updateTopicAnswer]
+    [activeMicQIndex, responseKey, showToast, stopSpeechRecognition, updateTopicAnswer]
   );
 
   const handleSubmitTest = useCallback(() => {
@@ -300,7 +346,7 @@ export default function App() {
     let unattemptedCount = 0;
     const results: EvaluationItem[] = [];
 
-    currentTopic.questions.forEach((qObj, idx) => {
+    currentQuestions.forEach((qObj, idx) => {
       const rawAns = topicState.answers[idx];
       let isCorrect = false;
       let userDisplay = 'Not Answered';
@@ -347,7 +393,7 @@ export default function App() {
 
     setUserResponses((prev) => ({
       ...prev,
-      [currentTopic.id]: {
+      [responseKey]: {
         answers: topicState.answers,
         submitted: true,
         score: correctCount,
@@ -376,16 +422,81 @@ export default function App() {
     });
 
     window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, [currentTopic, stopSpeechRecognition, topicState.answers]);
+  }, [currentQuestions, currentTopic.id, responseKey, stopSpeechRecognition, topicState.answers]);
 
   const handleResetTest = useCallback(() => {
     stopSpeechRecognition();
     setUserResponses((prev) => ({
       ...prev,
-      [currentTopic.id]: createEmptyTopicState(),
+      [responseKey]: createEmptyTopicState(),
     }));
     window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, [currentTopic.id, stopSpeechRecognition]);
+  }, [responseKey, stopSpeechRecognition]);
+
+  const handleGenerateAiSet = useCallback(async () => {
+    if (isGeneratingSet) return;
+    const targetTopicId = currentTopic.id;
+    const nextSetNum = topicQuestionSets.length + 1;
+    setIsGeneratingSet(true);
+
+    try {
+      const res = await fetch('/api/generate-questions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          subject: currentSubject.name,
+          topicTitle: currentTopic.title,
+          topicDesc: currentTopic.desc,
+          existingSample: currentQuestions.slice(0, 10).map((q) => q.q),
+          setNumber: nextSetNum,
+        }),
+      });
+
+      const data = (await res.json()) as { questions?: SyllabusQuestion[]; error?: string };
+      if (!res.ok || !Array.isArray(data.questions) || data.questions.length === 0) {
+        showToast(data.error || 'Could not generate a fresh question set. Please try again.', 'rose');
+        return;
+      }
+
+      const newQuestions = data.questions;
+      setAiGeneratedSets((prev) => {
+        const existingForTopic = prev[targetTopicId] ?? [];
+        const updated = {
+          ...prev,
+          [targetTopicId]: [...existingForTopic, newQuestions],
+        };
+        try {
+          localStorage.setItem(AI_SETS_STORAGE_KEY, JSON.stringify(updated));
+        } catch {
+          // Ignore storage quota errors
+        }
+        return updated;
+      });
+
+      setSelectedVariantByTopic((prev) => ({
+        ...prev,
+        [targetTopicId]: nextSetNum - 1,
+      }));
+
+      showToast(
+        `Generated fresh AI Set ${nextSetNum} (${newQuestions.length} Qs) for ${currentTopic.title}!`,
+        'emerald'
+      );
+    } catch {
+      showToast('Network error while generating fresh AI questions. Please try again.', 'rose');
+    } finally {
+      setIsGeneratingSet(false);
+    }
+  }, [
+    currentQuestions,
+    currentSubject.name,
+    currentTopic.desc,
+    currentTopic.id,
+    currentTopic.title,
+    isGeneratingSet,
+    showToast,
+    topicQuestionSets.length,
+  ]);
 
   const handleGoToNextTopic = useCallback(() => {
     if (activeTopicIdx + 1 < currentSubject.topics.length) {
@@ -512,10 +623,73 @@ export default function App() {
               </div>
             </div>
 
+            {/* Practice Set Switcher + AI Fresh Set Generator */}
+            <div className="mt-4 pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs font-bold text-slate-500 mr-1">Practice Sets:</span>
+                {topicQuestionSets.map((setQs, vIdx) => {
+                  const isActiveSet = vIdx === activeVariantIdx;
+                  const isAiSet = vIdx > predefinedExtraSets.length;
+                  const setKey = `${currentTopic.id}::v${vIdx}`;
+                  const setResp = userResponses[setKey];
+                  const label =
+                    vIdx === 0
+                      ? 'Set 1 (Core)'
+                      : isAiSet
+                      ? `AI Set ${vIdx + 1}`
+                      : `Set ${vIdx + 1}`;
+                  return (
+                    <button
+                      key={vIdx}
+                      type="button"
+                      onClick={() => handleSelectVariant(vIdx)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer border ${
+                        isActiveSet
+                          ? 'bg-[#0b1f3a] text-white border-[#0b1f3a] shadow-xs'
+                          : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+                      }`}
+                    >
+                      <span>{label}</span>
+                      {setResp?.submitted && (
+                        <span
+                          className={`text-[10px] px-1.5 py-0.2 rounded ${
+                            setResp.score === setQs.length
+                              ? 'bg-emerald-500 text-white'
+                              : 'bg-amber-200 text-amber-950'
+                          }`}
+                        >
+                          {setResp.score}/{setQs.length}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                disabled={isGeneratingSet}
+                onClick={() => void handleGenerateAiSet()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-cyan-600 to-teal-600 hover:from-cyan-500 hover:to-teal-500 text-white text-xs font-extrabold shadow-xs transition cursor-pointer disabled:opacity-60"
+              >
+                {isGeneratingSet ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Generating 20 Qs...</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>AI Generate New 20-Q Set</span>
+                  </>
+                )}
+              </button>
+            </div>
+
             {/* Live Completion Progress Bar for Current 20 Questions */}
-            <div className="mt-5 pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+            <div className="mt-4 pt-3.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2 text-xs text-slate-600">
-                <span className="font-semibold">Answered:</span>
+                <span className="font-semibold">Answered ({currentVariantLabel}):</span>
                 <span className="font-extrabold text-cyan-700">
                   {answeredCount} / {totalQuestions}
                 </span>
@@ -543,9 +717,9 @@ export default function App() {
 
           {/* 20 QUESTIONS LIST CONTAINER */}
           <div className="space-y-5">
-            {currentTopic.questions.map((qObj, qIdx) => (
+            {currentQuestions.map((qObj, qIdx) => (
               <QuestionCard
-                key={`${currentTopic.id}-${qIdx}`}
+                key={`${currentTopic.id}-v${activeVariantIdx}-${qIdx}`}
                 question={qObj}
                 index={qIdx}
                 userAnswer={topicState.answers[qIdx]}
@@ -616,6 +790,8 @@ export default function App() {
       <AiDoubtWidget
         subjectName={currentSubject.name}
         currentTopic={currentTopic}
+        activeQuestions={currentQuestions}
+        variantLabel={currentVariantLabel}
         currentAnswers={topicState.answers}
         externalRequest={externalDoubt}
         onConsumeExternalRequest={handleConsumeExternalDoubt}

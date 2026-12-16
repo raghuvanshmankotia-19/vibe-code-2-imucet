@@ -10,7 +10,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { SyllabusTopic } from '../types/syllabus';
+import type { SyllabusQuestion, SyllabusTopic } from '../types/syllabus';
 
 export interface DoubtMessage {
   id: string;
@@ -28,6 +28,8 @@ export interface ExternalDoubtRequest {
 interface AiDoubtWidgetProps {
   subjectName: string;
   currentTopic: SyllabusTopic;
+  activeQuestions: SyllabusQuestion[];
+  variantLabel: string;
   currentAnswers: Record<number, number | string>;
   externalRequest: ExternalDoubtRequest | null;
   onConsumeExternalRequest: () => void;
@@ -51,6 +53,8 @@ type SpeechRecognitionCtor = new () => SpeechRecognitionInstance;
 export function AiDoubtWidget({
   subjectName,
   currentTopic,
+  activeQuestions,
+  variantLabel,
   currentAnswers,
   externalRequest,
   onConsumeExternalRequest,
@@ -60,7 +64,7 @@ export function AiDoubtWidget({
 
   const pageQuestions = useMemo(
     () =>
-      currentTopic.questions.map((qObj, idx) => {
+      activeQuestions.map((qObj, idx) => {
         const rawAns = currentAnswers[idx];
         let userAnswer: string | undefined;
         if (qObj.type === 'mcq' && typeof rawAns === 'number') {
@@ -77,7 +81,7 @@ export function AiDoubtWidget({
           userAnswer,
         };
       }),
-    [currentAnswers, currentTopic.questions]
+    [activeQuestions, currentAnswers]
   );
   const [messages, setMessages] = useState<DoubtMessage[]>([]);
   const [input, setInput] = useState('');
@@ -401,7 +405,7 @@ export function AiDoubtWidget({
                   </span>
                 </h3>
                 <p className="text-[11px] text-slate-300 truncate">
-                  {subjectName} • {topicTitle}
+                  {subjectName} • {topicTitle} • {variantLabel}
                 </p>
               </div>
             </div>
@@ -438,9 +442,9 @@ export function AiDoubtWidget({
                     <span>Your Personal IMU-CET Tutor</span>
                   </div>
                   <p className="text-sm text-slate-700 leading-relaxed">
-                    I can see all <strong>{currentTopic.questions.length} questions</strong> on your
-                    current <strong>{topicTitle}</strong> tab! Just type something like{' '}
-                    <strong>&ldquo;Explain question 3&rdquo;</strong>, speak your doubt, or tap{' '}
+                    I can see all <strong>{activeQuestions.length} questions</strong> on your
+                    current <strong>{topicTitle} ({variantLabel})</strong> tab! Just type something
+                    like <strong>&ldquo;Explain question 3&rdquo;</strong>, speak your doubt, or tap{' '}
                     <strong>Ask AI</strong> on any card for a complete easy solution.
                   </p>
                 </div>

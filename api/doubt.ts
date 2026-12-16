@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import type { IncomingMessage, ServerResponse } from 'http';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 
@@ -35,6 +36,8 @@ function getAiClient(): GoogleGenAI | null {
   const apiKey = (
     process.env.GEMINI_API_KEY ||
     process.env.GOOGLE_API_KEY ||
+    process.env.GOOGLE_GENERATIVE_AI_API_KEY ||
+    process.env.VITE_GEMINI_API_KEY ||
     process.env.API_KEY ||
     ''
   ).trim();
@@ -137,8 +140,8 @@ async function openDoubtStream(
   systemInstruction: string
 ) {
   const attempts: Array<{ model: string; thinkingLevel: ThinkingLevel }> = [
-    { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
     { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
+    { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
   ];
 
   let lastError: unknown;

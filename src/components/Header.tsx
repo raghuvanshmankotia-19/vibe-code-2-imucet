@@ -47,7 +47,7 @@ export function Header({
                 IMU-CET 2026 Portal
               </h1>
               <span className="hidden sm:inline-block px-2 py-0.5 text-[11px] font-bold uppercase tracking-wider bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 rounded-full">
-                40 Topics • 800 Qs
+                40 Topics • 3,200+ Qs
               </span>
             </div>
             <p className="text-xs text-slate-300">
