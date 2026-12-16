@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2, Sparkles } from 'lucide-react';
+import { Loader2, Shuffle, Sparkles } from 'lucide-react';
 import { AiDoubtWidget } from './components/AiDoubtWidget';
 import type { ExternalDoubtRequest } from './components/AiDoubtWidget';
 import { Header } from './components/Header';
@@ -440,25 +440,41 @@ export default function App() {
     setIsGeneratingSet(true);
 
     try {
-      const res = await fetch('/api/generate-questions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          subject: currentSubject.name,
-          topicTitle: currentTopic.title,
-          topicDesc: currentTopic.desc,
-          existingSample: currentQuestions.slice(0, 10).map((q) => q.q),
-          setNumber: nextSetNum,
-        }),
-      });
+      const fetchBatch = async (
+        count: number,
+        avoidQuestions: string[]
+      ): Promise<SyllabusQuestion[]> => {
+        const res = await fetch('/api/generate-questions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            subject: currentSubject.name,
+            topicTitle: currentTopic.title,
+            topicDesc: currentTopic.desc,
+            existingSample: avoidQuestions.slice(0, 6),
+            setNumber: nextSetNum,
+            count,
+          }),
+        });
+        const data = (await res.json()) as { questions?: SyllabusQuestion[]; error?: string };
+        if (!res.ok || !Array.isArray(data.questions) || data.questions.length === 0) {
+          throw new Error(
+            data.error || 'Could not generate a fresh question set. Please try again.'
+          );
+        }
+        return data.questions;
+      };
 
-      const data = (await res.json()) as { questions?: SyllabusQuestion[]; error?: string };
-      if (!res.ok || !Array.isArray(data.questions) || data.questions.length === 0) {
-        showToast(data.error || 'Could not generate a fresh question set. Please try again.', 'rose');
-        return;
-      }
+      const batch1 = await fetchBatch(
+        10,
+        currentQuestions.slice(0, 6).map((q) => q.q)
+      );
+      const batch2 = await fetchBatch(
+        10,
+        batch1.slice(0, 6).map((q) => q.q)
+      );
+      const newQuestions = [...batch1, ...batch2].slice(0, 20);
 
-      const newQuestions = data.questions;
       setAiGeneratedSets((prev) => {
         const existingForTopic = prev[targetTopicId] ?? [];
         const updated = {
@@ -482,8 +498,12 @@ export default function App() {
         `Generated fresh AI Set ${nextSetNum} (${newQuestions.length} Qs) for ${currentTopic.title}!`,
         'emerald'
       );
-    } catch {
-      showToast('Network error while generating fresh AI questions. Please try again.', 'rose');
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not generate an AI set right now. Try "Shuffle 20-Q Mix" for an instant set!';
+      showToast(msg, 'rose');
     } finally {
       setIsGeneratingSet(false);
     }
@@ -494,6 +514,49 @@ export default function App() {
     currentTopic.id,
     currentTopic.title,
     isGeneratingSet,
+    showToast,
+    topicQuestionSets.length,
+  ]);
+
+  const handleCreateShuffleMixSet = useCallback(() => {
+    const targetTopicId = currentTopic.id;
+    const nextSetNum = topicQuestionSets.length + 1;
+    const pool = [currentTopic.questions, ...predefinedExtraSets].flat();
+    const shuffled = [...pool];
+    for (let i = shuffled.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
+    const mixedSet = shuffled.slice(0, 20);
+
+    setAiGeneratedSets((prev) => {
+      const existingForTopic = prev[targetTopicId] ?? [];
+      const updated = {
+        ...prev,
+        [targetTopicId]: [...existingForTopic, mixedSet],
+      };
+      try {
+        localStorage.setItem(AI_SETS_STORAGE_KEY, JSON.stringify(updated));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return updated;
+    });
+
+    setSelectedVariantByTopic((prev) => ({
+      ...prev,
+      [targetTopicId]: nextSetNum - 1,
+    }));
+
+    showToast(
+      `Created Shuffle Mix Set ${nextSetNum} (20 verified Qs from 80-Q bank) for ${currentTopic.title}!`,
+      'cyan'
+    );
+  }, [
+    currentTopic.id,
+    currentTopic.questions,
+    currentTopic.title,
+    predefinedExtraSets,
     showToast,
     topicQuestionSets.length,
   ]);
@@ -666,24 +729,35 @@ export default function App() {
                 })}
               </div>
 
-              <button
-                type="button"
-                disabled={isGeneratingSet}
-                onClick={() => void handleGenerateAiSet()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-cyan-600 to-teal-600 hover:from-cyan-500 hover:to-teal-500 text-white text-xs font-extrabold shadow-xs transition cursor-pointer disabled:opacity-60"
-              >
-                {isGeneratingSet ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>Generating 20 Qs...</span>
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>AI Generate New 20-Q Set</span>
-                  </>
-                )}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleCreateShuffleMixSet}
+                  title="Instantly create a shuffled 20-question test from the 80 verified questions in this chapter (zero wait)"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-xs font-bold transition cursor-pointer"
+                >
+                  <Shuffle className="w-3.5 h-3.5 text-cyan-700" />
+                  <span>Shuffle 20-Q Mix</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isGeneratingSet}
+                  onClick={() => void handleGenerateAiSet()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-cyan-600 to-teal-600 hover:from-cyan-500 hover:to-teal-500 text-white text-xs font-extrabold shadow-xs transition cursor-pointer disabled:opacity-60"
+                >
+                  {isGeneratingSet ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Generating 20 Qs...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>AI Generate New 20-Q Set</span>
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
 
             {/* Live Completion Progress Bar for Current 20 Questions */}
@@ -777,6 +851,23 @@ export default function App() {
             subject={currentSubject}
             isSubmitted={topicState.submitted}
           />
+
+          {/* CREATOR FOOTER */}
+          <footer className="mt-8 pt-4 pb-6 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+            <span>
+              Created by <strong className="text-slate-800">Raghuvansh Mankotia</strong> • IMU-CET
+              2026 Practice Portal
+            </span>
+            <a
+              href="https://www.linkedin.com/in/raghuvansh-mankotia"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 font-bold text-[#0a66c2] hover:underline"
+            >
+              <span>LinkedIn: in/raghuvansh-mankotia</span>
+              <span aria-hidden="true">→</span>
+            </a>
+          </footer>
         </main>
       </div>
 

@@ -73,8 +73,21 @@ export function Header({
           </span>
         </div>
 
-        {/* Actions & Mastery Counter */}
-        <div className="flex items-center gap-2 sm:gap-3">
+        {/* Actions, Creator Attribution & Mastery Counter */}
+        <div className="flex items-center gap-2 sm:gap-2.5 flex-wrap">
+          <a
+            href="https://www.linkedin.com/in/raghuvansh-mankotia"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 transition"
+            title="Connect with Raghuvansh Mankotia on LinkedIn"
+          >
+            <span className="text-slate-400">Created by</span>
+            <span className="font-bold text-white">Raghuvansh Mankotia</span>
+            <span className="inline-flex items-center justify-center w-4 h-4 rounded bg-[#0a66c2] text-white font-extrabold text-[10px] leading-none">
+              in
+            </span>
+          </a>
           <div className="hidden sm:flex items-center gap-2 bg-slate-800/90 px-3 py-1.5 rounded-xl border border-slate-700">
             <span className="text-xs text-slate-300">Mastered:</span>
             <span className="text-sm font-extrabold text-emerald-400">

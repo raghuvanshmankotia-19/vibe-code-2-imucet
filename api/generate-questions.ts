@@ -23,6 +23,8 @@ interface RawGeneratedQuestion {
   exp?: string;
 }
 
+const modelCooldownUntil: Record<string, number> = {};
+
 function getAiClient(): GoogleGenAI | null {
   const apiKey = (
     process.env.GEMINI_API_KEY ||
@@ -78,7 +80,7 @@ async function readBody(req: GenerateRequest): Promise<unknown> {
   });
 }
 
-function sanitizeQuestions(rawList: RawGeneratedQuestion[]) {
+function sanitizeQuestions(rawList: RawGeneratedQuestion[], limit: number) {
   const sanitized: Array<
     | {
         type: 'mcq';
@@ -121,7 +123,7 @@ function sanitizeQuestions(rawList: RawGeneratedQuestion[]) {
         q: item.q.trim(),
         accepted,
         displayAns,
-        placeholder: (item.placeholder || 'Type or speak your answer...').trim(),
+        placeholder: (item.placeholder || 'Type or speak answer...').trim(),
         concept,
         exp,
       });
@@ -141,7 +143,24 @@ function sanitizeQuestions(rawList: RawGeneratedQuestion[]) {
     }
   }
 
-  return sanitized.slice(0, 20);
+  return sanitized.slice(0, limit);
+}
+
+function isTransientError(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message : String(err);
+  return (
+    raw.includes('503') ||
+    raw.includes('UNAVAILABLE') ||
+    raw.includes('429') ||
+    raw.includes('RESOURCE_EXHAUSTED') ||
+    raw.includes('aborted') ||
+    raw.includes('AbortError') ||
+    raw.includes('timeout')
+  );
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export async function handleGenerateQuestionsRequest(
@@ -174,6 +193,7 @@ export async function handleGenerateQuestionsRequest(
     topicDesc?: string;
     existingSample?: string[];
     setNumber?: number;
+    count?: number;
   } | null;
 
   if (!body?.topicTitle || !body?.subject) {
@@ -181,19 +201,17 @@ export async function handleGenerateQuestionsRequest(
     return;
   }
 
+  const count = Math.min(20, Math.max(5, Number(body.count) || 10));
+  const textCount = count >= 10 ? 2 : 1;
+  const mcqCount = count - textCount;
+
   const prompt = [
-    `Generate a brand-new, high-yield 20-question IMU-CET 2026 practice set (Set ${body.setNumber || 5}) for:`,
-    `Subject: ${body.subject}`,
-    `Chapter/Topic: ${body.topicTitle}`,
-    body.topicDesc ? `Syllabus Scope: ${body.topicDesc}` : '',
-    '',
-    'Requirements:',
-    '- Return EXACTLY 20 original exam-level questions matching real IMU-CET PYQ patterns (Class 11/12 NCERT + Merchant Navy aptitude/English/maritime standards).',
-    '- Make 17 questions type "mcq" (4 clear options in "opts", correct 0-based index 0..3 in "ans") and 3 questions type "text" (short one-word or numeric fill-in-the-blank with "accepted" lowercase variants and "displayAns").',
-    '- Write clear, complete step-by-step explanations ("exp") in simple language using Unicode math symbols (×, ÷, √, ², ³, π, θ, Δ, →) — NO raw LaTeX $ signs.',
-    '- Ensure every mathematical calculation, chemical equation, and factual answer is 100% verified and accurate.',
+    `Create ${count} original IMU-CET 2026 questions (Set ${body.setNumber || 5}) for ${body.subject} — ${body.topicTitle}.`,
+    body.topicDesc ? `Scope: ${body.topicDesc}` : '',
+    `Mix: ${mcqCount} "mcq" (4 opts, 0-3 ans) + ${textCount} "text" (1-word/number accepted[], displayAns).`,
+    'Keep "exp" clear and concise (2-3 short steps) using Unicode math (×, ÷, √, ², π, θ, Δ, →), NO LaTeX $.',
     Array.isArray(body.existingSample) && body.existingSample.length > 0
-      ? `Avoid repeating these existing questions:\n${body.existingSample.slice(0, 12).map((q) => `- ${q}`).join('\n')}`
+      ? `Avoid repeating: ${body.existingSample.slice(0, 6).join(' | ')}`
       : '',
   ]
     .filter(Boolean)
@@ -201,71 +219,94 @@ export async function handleGenerateQuestionsRequest(
 
   const config = {
     responseMimeType: 'application/json',
+    maxOutputTokens: count >= 10 ? 2800 : 1600,
     responseSchema: {
       type: Type.ARRAY,
       items: {
         type: Type.OBJECT,
         properties: {
-          type: { type: Type.STRING, description: '"mcq" or "text"' },
-          q: { type: Type.STRING, description: 'Question statement' },
-          opts: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
-            description: 'Exactly 4 options for mcq, empty array for text',
-          },
-          ans: { type: Type.INTEGER, description: '0-3 index of correct option for mcq' },
-          accepted: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
-            description: 'Accepted lowercase answers for text questions',
-          },
-          displayAns: { type: Type.STRING, description: 'Clean display answer for text questions' },
-          placeholder: { type: Type.STRING, description: 'Input hint for text questions' },
-          concept: { type: Type.STRING, description: 'Short concept name (2-5 words)' },
-          exp: { type: Type.STRING, description: 'Easy step-by-step full solution' },
+          type: { type: Type.STRING },
+          q: { type: Type.STRING },
+          opts: { type: Type.ARRAY, items: { type: Type.STRING } },
+          ans: { type: Type.INTEGER },
+          accepted: { type: Type.ARRAY, items: { type: Type.STRING } },
+          displayAns: { type: Type.STRING },
+          concept: { type: Type.STRING },
+          exp: { type: Type.STRING },
         },
         required: ['type', 'q', 'concept', 'exp'],
       },
     },
   };
 
-  const modelsToTry: Array<{ model: string; thinkingLevel: ThinkingLevel }> = [
-    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
+  const now = Date.now();
+  const candidates: Array<{ model: string; thinkingLevel: ThinkingLevel }> = [
     { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
+  ];
+
+  const ordered = [...candidates].sort((a, b) => {
+    const aCooling = (modelCooldownUntil[a.model] || 0) > now ? 1 : 0;
+    const bCooling = (modelCooldownUntil[b.model] || 0) > now ? 1 : 0;
+    return aCooling - bCooling;
+  });
+
+  const retryPlan = [
+    { ...ordered[0], delayMs: 0, timeoutMs: 15_000 },
+    { ...ordered[0], delayMs: 500, timeoutMs: 15_000 },
+    { ...ordered[1], delayMs: 250, timeoutMs: 12_000 },
   ];
 
   let lastError: unknown;
-  for (const attempt of modelsToTry) {
+  for (const attempt of retryPlan) {
+    if (attempt.delayMs > 0) await sleep(attempt.delayMs);
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), attempt.timeoutMs);
     try {
       const response = await ai.models.generateContent({
         model: attempt.model,
         contents: prompt,
         config: {
           ...config,
+          abortSignal: ac.signal,
           thinkingConfig: {
             thinkingLevel: attempt.thinkingLevel,
           },
         },
       });
+      clearTimeout(timer);
 
       const rawText = (response.text ?? '[]').trim();
       const parsed = JSON.parse(rawText) as RawGeneratedQuestion[];
-      const questions = sanitizeQuestions(Array.isArray(parsed) ? parsed : []);
+      const questions = sanitizeQuestions(Array.isArray(parsed) ? parsed : [], count);
 
-      if (questions.length < 10) {
+      if (questions.length < Math.min(5, count)) {
         throw new Error('Generated too few valid questions.');
       }
 
       sendJson(res, 200, { questions });
       return;
     } catch (err) {
+      clearTimeout(timer);
       lastError = err;
+      if (isTransientError(err)) {
+        modelCooldownUntil[attempt.model] = Date.now() + 90_000;
+      }
     }
   }
 
   console.error('Question set generation error:', lastError);
+  const rawErr = lastError instanceof Error ? lastError.message : String(lastError);
+  if (rawErr.includes('503') || rawErr.includes('UNAVAILABLE') || rawErr.includes('aborted')) {
+    sendJson(res, 503, {
+      error:
+        'Gemini AI servers are temporarily busy (503). Tap "Shuffle 20-Q Mix" for an instant zero-wait set or retry AI in a moment.',
+    });
+    return;
+  }
   sendJson(res, 500, {
-    error: 'Could not generate a fresh question set right now. Please try again in a moment.',
+    error:
+      'Could not generate an AI set right now. You can use "Shuffle 20-Q Mix" instantly or retry in a moment.',
   });
 }
 

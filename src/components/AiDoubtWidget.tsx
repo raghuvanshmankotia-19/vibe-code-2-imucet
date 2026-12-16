@@ -17,6 +17,8 @@ export interface DoubtMessage {
   role: 'user' | 'model';
   text: string;
   isError?: boolean;
+  retryPrompt?: string;
+  fallbackQIndex?: number;
 }
 
 export interface ExternalDoubtRequest {
@@ -164,6 +166,19 @@ export function AiDoubtWidget({
       const controller = new AbortController();
       abortRef.current = controller;
 
+      const combinedRef = `${trimmed} ${activeQuestionCtx || ''}`;
+      const numMatches = [...combinedRef.matchAll(/(?:\bq(?:uestion)?\s*#?|\bno\.?\s*|^|\b)(\d{1,2})(?:st|nd|rd|th)?\b/gi)]
+        .map((m) => parseInt(m[1], 10))
+        .filter((n) => n >= 1 && n <= pageQuestions.length);
+      const uniqueNums = Array.from(new Set(numMatches));
+
+      // Low-power context: send ONLY the referenced question(s) instead of all 20
+      const compactPageQuestions =
+        uniqueNums.length > 0
+          ? pageQuestions.filter((pq) => uniqueNums.includes(pq.qNum))
+          : [];
+      const fallbackQIndex = uniqueNums.length === 1 ? uniqueNums[0] - 1 : undefined;
+
       try {
         const requestPayload = JSON.stringify({
           messages: historyToSend,
@@ -171,7 +186,7 @@ export function AiDoubtWidget({
             subject: subjectName,
             topic: topicTitle,
             question: activeQuestionCtx,
-            pageQuestions,
+            pageQuestions: compactPageQuestions,
           },
         });
 
@@ -208,7 +223,11 @@ export function AiDoubtWidget({
             }
           }
           setMessages((prev) =>
-            prev.map((m) => (m.id === assistantId ? { ...m, text: errMsg, isError: true } : m))
+            prev.map((m) =>
+              m.id === assistantId
+                ? { ...m, text: errMsg, isError: true, retryPrompt: trimmed, fallbackQIndex }
+                : m
+            )
           );
           return;
         }
@@ -261,6 +280,8 @@ export function AiDoubtWidget({
                     ...m,
                     text: accumulated ? `${accumulated}\n\n**Error:** ${streamError}` : streamError,
                     isError: !accumulated,
+                    retryPrompt: !accumulated ? trimmed : undefined,
+                    fallbackQIndex: !accumulated ? fallbackQIndex : undefined,
                   }
                 : m
             )
@@ -273,6 +294,8 @@ export function AiDoubtWidget({
                     ...m,
                     text: 'No response was received. Please try asking your doubt again.',
                     isError: true,
+                    retryPrompt: trimmed,
+                    fallbackQIndex,
                   }
                 : m
             )
@@ -287,6 +310,8 @@ export function AiDoubtWidget({
                   ...m,
                   text: 'Network issue while solving your doubt. Please check your connection and try again.',
                   isError: true,
+                  retryPrompt: trimmed,
+                  fallbackQIndex,
                 }
               : m
           )
@@ -297,6 +322,33 @@ export function AiDoubtWidget({
       }
     },
     [isStreaming, pageQuestions, referencedQuestion, stopMic, subjectName, topicTitle]
+  );
+
+  const showBuiltInSolution = useCallback(
+    (msgId: string, qIdx: number) => {
+      const qObj = activeQuestions[qIdx];
+      if (!qObj) return;
+      const ansText =
+        qObj.type === 'mcq'
+          ? `${OPTION_LETTERS[qObj.ans]}. ${qObj.opts[qObj.ans]}`
+          : qObj.displayAns;
+      const builtInMarkdown = [
+        `**Built-in Verified Solution — Q${qIdx + 1} (${topicTitle})**`,
+        `**Question:** ${qObj.q}`,
+        `**Simple Concept:** ${qObj.concept}`,
+        `**Step-by-Step Explanation:** ${qObj.exp}`,
+        `**Final Answer:** **${ansText}**`,
+      ].join('\n\n');
+
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === msgId
+            ? { ...m, text: builtInMarkdown, isError: false, retryPrompt: undefined, fallbackQIndex: undefined }
+            : m
+        )
+      );
+    },
+    [activeQuestions, topicTitle]
   );
 
   // Triggered when student clicks "Ask AI" on any question card
@@ -486,8 +538,33 @@ export function AiDoubtWidget({
                       }`}
                     >
                       {msg.text ? (
-                        <div className="space-y-2 [&_h1]:text-sm [&_h1]:font-extrabold [&_h1]:text-[#0b1f3a] [&_h2]:text-sm [&_h2]:font-extrabold [&_h2]:text-[#0b1f3a] [&_h3]:text-xs [&_h3]:font-extrabold [&_h3]:uppercase [&_h3]:tracking-wide [&_h3]:text-cyan-800 [&_h3]:mt-2 [&_strong]:font-bold [&_strong]:text-slate-950 [&_ul]:list-disc [&_ul]:pl-4 [&_ul]:space-y-1 [&_ol]:list-decimal [&_ol]:pl-4 [&_ol]:space-y-1.5 [&_code]:bg-slate-100 [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:rounded [&_code]:text-cyan-900 [&_code]:font-semibold [&_pre]:bg-slate-900 [&_pre]:text-slate-100 [&_pre]:p-2.5 [&_pre]:rounded-lg [&_pre]:overflow-x-auto [&_p]:leading-relaxed">
-                          <Markdown>{msg.text}</Markdown>
+                        <div>
+                          <div className="space-y-2 [&_h1]:text-sm [&_h1]:font-extrabold [&_h1]:text-[#0b1f3a] [&_h2]:text-sm [&_h2]:font-extrabold [&_h2]:text-[#0b1f3a] [&_h3]:text-xs [&_h3]:font-extrabold [&_h3]:uppercase [&_h3]:tracking-wide [&_h3]:text-cyan-800 [&_h3]:mt-2 [&_strong]:font-bold [&_strong]:text-slate-950 [&_ul]:list-disc [&_ul]:pl-4 [&_ul]:space-y-1 [&_ol]:list-decimal [&_ol]:pl-4 [&_ol]:space-y-1.5 [&_code]:bg-slate-100 [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:rounded [&_code]:text-cyan-900 [&_code]:font-semibold [&_pre]:bg-slate-900 [&_pre]:text-slate-100 [&_pre]:p-2.5 [&_pre]:rounded-lg [&_pre]:overflow-x-auto [&_p]:leading-relaxed">
+                            <Markdown>{msg.text}</Markdown>
+                          </div>
+                          {msg.isError && (msg.retryPrompt || msg.fallbackQIndex !== undefined) && (
+                            <div className="mt-2.5 pt-2 border-t border-rose-200 flex flex-wrap gap-2">
+                              {msg.retryPrompt && (
+                                <button
+                                  type="button"
+                                  disabled={isStreaming}
+                                  onClick={() => void sendDoubt(msg.retryPrompt!)}
+                                  className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold transition cursor-pointer disabled:opacity-50"
+                                >
+                                  Retry AI
+                                </button>
+                              )}
+                              {msg.fallbackQIndex !== undefined && (
+                                <button
+                                  type="button"
+                                  onClick={() => showBuiltInSolution(msg.id, msg.fallbackQIndex!)}
+                                  className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-rose-300 text-rose-900 text-[11px] font-bold transition cursor-pointer"
+                                >
+                                  Show Built-in Solution (Q{msg.fallbackQIndex + 1})
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
                       ) : (
                         <div className="flex items-center gap-2 text-cyan-700 font-semibold text-xs py-1">

@@ -32,6 +32,8 @@ export interface DoubtHttpResponse extends ServerResponse {
   json?: (body: unknown) => void;
 }
 
+const modelCooldownUntil: Record<string, number> = {};
+
 function getAiClient(): GoogleGenAI | null {
   const apiKey = (
     process.env.GEMINI_API_KEY ||
@@ -55,44 +57,35 @@ function getAiClient(): GoogleGenAI | null {
 }
 
 function buildSystemInstruction(context?: DoubtContextInput): string {
-  const contextLines: string[] = [];
-  if (context?.subject) contextLines.push(`Active Subject Tab: ${context.subject}`);
-  if (context?.topic) contextLines.push(`Active Chapter/Topic Tab: ${context.topic}`);
-  if (context?.question) contextLines.push(`Directly Selected Question: ${context.question}`);
+  const ctx: string[] = [];
+  if (context?.subject) ctx.push(`Subject: ${context.subject}`);
+  if (context?.topic) ctx.push(`Chapter: ${context.topic}`);
+  if (context?.question) ctx.push(`Selected: ${context.question}`);
 
-  let pageQuestionsBlock = '';
+  let qBlock = '';
   if (Array.isArray(context?.pageQuestions) && context.pageQuestions.length > 0) {
     const letters = ['A', 'B', 'C', 'D'];
-    const formatted = context.pageQuestions.slice(0, 25).map((item) => {
+    const formatted = context.pageQuestions.slice(0, 20).map((item) => {
       const optsStr =
         Array.isArray(item.opts) && item.opts.length > 0
-          ? ` | Options: ${item.opts.map((o, i) => `${letters[i] || i + 1}) ${o}`).join('; ')}`
+          ? ` | ${item.opts.map((o, i) => `${letters[i] || i + 1}) ${o}`).join('; ')}`
           : '';
-      const userStr = item.userAnswer ? ` | Student selected: ${item.userAnswer}` : '';
+      const userStr = item.userAnswer ? ` | Selected: ${item.userAnswer}` : '';
       return `Q${item.qNum}: ${item.q}${optsStr}${userStr}`;
     });
-    pageQuestionsBlock = `\nQuestions Currently Open on the Student's Screen (${context.topic || 'Current Tab'}):\n${formatted.join('\n')}`;
+    qBlock = `\nActive Questions:\n${formatted.join('\n')}`;
   }
 
   return [
-    'You are a fast, friendly, expert IMU-CET 2026 Doubt-Solving Tutor.',
-    '',
-    'Rules:',
-    '1. Start IMMEDIATELY with the solution—no long greetings or filler.',
-    '2. If the student mentions a question number (e.g., "Q3", "question 3", "3rd", "explain 7", "why is my answer wrong in Q4"), AUTOMATICALLY find that exact question from the "Questions Currently Open on the Student\'s Screen" list below and solve it right away. Never ask them to paste a question that is already in the list.',
-    '3. Use VERY SIMPLE, easy-to-understand English so any Class 11/12 student grasps it immediately.',
-    '4. Always give the COMPLETE, FULL step-by-step solution (never skip calculation, unit conversion, or reasoning steps).',
-    '5. Format cleanly with Markdown:',
-    '   - **Question**: briefly state which question is being solved (e.g., Q3 from the active chapter)',
-    '   - **Simple Concept**: 1–2 easy sentences',
-    '   - **Formula / Rule**: clearly written',
-    '   - **Full Step-by-Step Solution**: numbered steps with every substitution & calculation',
-    '   - **Final Answer**: bold (include option letter if MCQ)',
-    '   - **Quick Exam Tip**: 1 short shortcut or trap to avoid',
-    '6. NEVER use LaTeX or TeX syntax (NO dollar signs $, NO \\frac, NO \\times, NO \\Delta, NO \\left/\\right). Write math in plain readable text with Unicode symbols, e.g., K = (1/2) × m × v², ΔK/K × 100 = Δm/m × 100 + 2 × (Δv/v × 100).',
-    contextLines.length > 0 ? `\nCurrent Tab Context:\n${contextLines.join('\n')}` : '',
-    pageQuestionsBlock,
-  ].join('\n');
+    'You are an IMU-CET 2026 Tutor. Reply in VERY SIMPLE, easy English with the COMPLETE step-by-step solution (no greeting fluff).',
+    'If the student names a question number (e.g. Q3 / question 3), solve that exact question from Active Questions.',
+    'Use Markdown sections: **Simple Concept**, **Formula / Rule**, **Step-by-Step Solution**, **Final Answer**, **Quick Tip**.',
+    'Use plain Unicode math (×, ÷, √, ², ³, π, θ, Δ, →); NEVER use raw LaTeX ($ or \\frac).',
+    ctx.length > 0 ? ctx.join(' | ') : '',
+    qBlock,
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 function formatApiError(err: unknown): { status: number; message: string } {
@@ -108,14 +101,14 @@ function formatApiError(err: unknown): { status: number; message: string } {
     return {
       status: 429,
       message:
-        'Too many requests right now. Please wait a few seconds and try asking your doubt again.',
+        'AI rate limit reached right now. Please wait a few seconds or view the built-in solution.',
     };
   }
-  if (raw.includes('UNAVAILABLE') || raw.includes('503')) {
+  if (raw.includes('UNAVAILABLE') || raw.includes('503') || raw.includes('aborted')) {
     return {
       status: 503,
       message:
-        'The AI tutor is experiencing temporary high demand. Please try sending your doubt again in a moment.',
+        'Gemini servers are busy right now (503). Tap Retry in a moment or view the built-in solution.',
     };
   }
   return {
@@ -130,8 +123,15 @@ function isTransientError(err: unknown): boolean {
     raw.includes('503') ||
     raw.includes('UNAVAILABLE') ||
     raw.includes('429') ||
-    raw.includes('RESOURCE_EXHAUSTED')
+    raw.includes('RESOURCE_EXHAUSTED') ||
+    raw.includes('aborted') ||
+    raw.includes('AbortError') ||
+    raw.includes('timeout')
   );
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 async function openDoubtStream(
@@ -139,29 +139,53 @@ async function openDoubtStream(
   contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }>,
   systemInstruction: string
 ) {
-  const attempts: Array<{ model: string; thinkingLevel: ThinkingLevel }> = [
-    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
+  const now = Date.now();
+  const candidates: Array<{ model: string; thinkingLevel: ThinkingLevel }> = [
     { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
+  ];
+
+  // Put healthy (non-cooled-down) models first so busy models don't slow down requests
+  const ordered = [...candidates].sort((a, b) => {
+    const aCooling = (modelCooldownUntil[a.model] || 0) > now ? 1 : 0;
+    const bCooling = (modelCooldownUntil[b.model] || 0) > now ? 1 : 0;
+    return aCooling - bCooling;
+  });
+
+  const retryPlan = [
+    { ...ordered[0], delayMs: 0, timeoutMs: 10_000 },
+    { ...ordered[0], delayMs: 450, timeoutMs: 10_000 },
+    { ...ordered[1], delayMs: 250, timeoutMs: 10_000 },
   ];
 
   let lastError: unknown;
-  for (const attempt of attempts) {
+  for (const attempt of retryPlan) {
+    if (attempt.delayMs > 0) await sleep(attempt.delayMs);
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), attempt.timeoutMs);
     try {
-      return await ai.models.generateContentStream({
+      const stream = await ai.models.generateContentStream({
         model: attempt.model,
         contents,
         config: {
           systemInstruction,
+          maxOutputTokens: 900,
+          abortSignal: ac.signal,
           thinkingConfig: {
             thinkingLevel: attempt.thinkingLevel,
           },
         },
       });
+      clearTimeout(timer);
+      return stream;
     } catch (err) {
+      clearTimeout(timer);
       lastError = err;
-      if (!isTransientError(err)) {
-        throw err;
+      if (isTransientError(err)) {
+        modelCooldownUntil[attempt.model] = Date.now() + 90_000;
+        continue;
       }
+      throw err;
     }
   }
   throw lastError;
@@ -235,7 +259,7 @@ export async function handleDoubtRequest(
   }
 
   const validMessages: ChatMessageInput[] = [];
-  for (const item of body.messages.slice(-16)) {
+  for (const item of body.messages.slice(-8)) {
     if (
       item &&
       typeof item === 'object' &&
@@ -247,7 +271,7 @@ export async function handleDoubtRequest(
     ) {
       validMessages.push({
         role: item.role,
-        text: item.text.trim().slice(0, 4000),
+        text: item.text.trim().slice(0, 3000),
       });
     }
   }
