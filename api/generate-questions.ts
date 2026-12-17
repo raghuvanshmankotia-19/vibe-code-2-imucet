@@ -194,6 +194,7 @@ export async function handleGenerateQuestionsRequest(
     existingSample?: string[];
     setNumber?: number;
     count?: number;
+    pyqPattern?: boolean;
   } | null;
 
   if (!body?.topicTitle || !body?.subject) {
@@ -202,17 +203,24 @@ export async function handleGenerateQuestionsRequest(
   }
 
   const count = Math.min(20, Math.max(5, Number(body.count) || 10));
-  const textCount = count >= 10 ? 2 : 1;
+  const textCount = body.pyqPattern ? 0 : count >= 10 ? 2 : 1;
   const mcqCount = count - textCount;
+  const avoidList = Array.isArray(body.existingSample)
+    ? body.existingSample
+        .map((s) => String(s || '').trim().slice(0, 95))
+        .filter(Boolean)
+        .slice(0, 35)
+    : [];
 
   const prompt = [
-    `Create ${count} original IMU-CET 2026 questions (Set ${body.setNumber || 5}) for ${body.subject} — ${body.topicTitle}.`,
+    `Create ${count} brand-new, non-repeating IMU-CET 2026 questions (Set ${body.setNumber || 5}) for ${body.subject} — ${body.topicTitle}.`,
     body.topicDesc ? `Scope: ${body.topicDesc}` : '',
-    `Mix: ${mcqCount} "mcq" (4 opts, 0-3 ans) + ${textCount} "text" (1-word/number accepted[], displayAns).`,
+    body.pyqPattern
+      ? `All ${count} must be "mcq" (4 distinct opts, 0-3 ans) matching real IMU-CET PYQ difficulty & conceptual depth.`
+      : `Mix: ${mcqCount} "mcq" (4 opts, 0-3 ans) + ${textCount} "text" (1-word/number accepted[], displayAns).`,
+    'CRITICAL: Invent fresh numerical values and distinct problem scenarios. NEVER repeat or paraphrase any question in Avoid-repeating.',
     'Keep "exp" clear and concise (2-3 short steps) using Unicode math (×, ÷, √, ², π, θ, Δ, →), NO LaTeX $.',
-    Array.isArray(body.existingSample) && body.existingSample.length > 0
-      ? `Avoid repeating: ${body.existingSample.slice(0, 6).join(' | ')}`
-      : '',
+    avoidList.length > 0 ? `Avoid-repeating:\n- ${avoidList.join('\n- ')}` : '',
   ]
     .filter(Boolean)
     .join('\n');
@@ -300,13 +308,13 @@ export async function handleGenerateQuestionsRequest(
   if (rawErr.includes('503') || rawErr.includes('UNAVAILABLE') || rawErr.includes('aborted')) {
     sendJson(res, 503, {
       error:
-        'Gemini AI servers are temporarily busy (503). Tap "Shuffle 20-Q Mix" for an instant zero-wait set or retry AI in a moment.',
+        'Gemini AI servers are temporarily busy (503). Retry in a moment or switch to Unnati 200-Q Mock!',
     });
     return;
   }
   sendJson(res, 500, {
     error:
-      'Could not generate an AI set right now. You can use "Shuffle 20-Q Mix" instantly or retry in a moment.',
+      'Could not generate a fresh AI set right now. Retry in a moment or try Unnati 200-Q Mock!',
   });
 }
 

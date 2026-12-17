@@ -167,7 +167,7 @@ export function AiDoubtWidget({
       abortRef.current = controller;
 
       const combinedRef = `${trimmed} ${activeQuestionCtx || ''}`;
-      const numMatches = [...combinedRef.matchAll(/(?:\bq(?:uestion)?\s*#?|\bno\.?\s*|^|\b)(\d{1,2})(?:st|nd|rd|th)?\b/gi)]
+      const numMatches = [...combinedRef.matchAll(/(?:\bq(?:uestion)?\s*#?|\bno\.?\s*|^|\b)(\d{1,3})(?:st|nd|rd|th)?\b/gi)]
         .map((m) => parseInt(m[1], 10))
         .filter((n) => n >= 1 && n <= pageQuestions.length);
       const uniqueNums = Array.from(new Set(numMatches));

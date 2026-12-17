@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2, Shuffle, Sparkles } from 'lucide-react';
+import { Clock, Loader2, Sparkles } from 'lucide-react';
 import { AiDoubtWidget } from './components/AiDoubtWidget';
 import type { ExternalDoubtRequest } from './components/AiDoubtWidget';
 import { Header } from './components/Header';
@@ -8,8 +8,10 @@ import { ResultBanner } from './components/ResultBanner';
 import { SevenYearTakeaways } from './components/SevenYearTakeaways';
 import { Sidebar } from './components/Sidebar';
 import { SyllabusModal } from './components/SyllabusModal';
+import { UnnatiMockTest } from './components/UnnatiMockTest';
 import { EXTRA_TOPIC_VARIANTS } from './data/extraVariants';
 import { SYLLABUS_DATA } from './data/syllabusData';
+import { normalizeStem } from './utils/mockTestGenerator';
 import type {
   EvaluationItem,
   SubjectColor,
@@ -121,6 +123,7 @@ function loadAiGeneratedSets(): Record<string, SyllabusQuestion[][]> {
 }
 
 export default function App() {
+  const [activeView, setActiveView] = useState<'practice' | 'unnati'>('practice');
   const [activeSubjectIdx, setActiveSubjectIdx] = useState(0);
   const [activeTopicIdx, setActiveTopicIdx] = useState(0);
   const [selectedVariantByTopic, setSelectedVariantByTopic] = useState<Record<string, number>>({});
@@ -439,6 +442,13 @@ export default function App() {
     const nextSetNum = topicQuestionSets.length + 1;
     setIsGeneratingSet(true);
 
+    const existingQuestionsAll = [
+      currentTopic.questions,
+      ...predefinedExtraSets,
+      ...aiExtraSets,
+    ].flat();
+    const seenNorms = new Set(existingQuestionsAll.map((q) => normalizeStem(q.q)));
+
     try {
       const fetchBatch = async (
         count: number,
@@ -451,7 +461,7 @@ export default function App() {
             subject: currentSubject.name,
             topicTitle: currentTopic.title,
             topicDesc: currentTopic.desc,
-            existingSample: avoidQuestions.slice(0, 6),
+            existingSample: avoidQuestions.slice(-35),
             setNumber: nextSetNum,
             count,
           }),
@@ -462,18 +472,22 @@ export default function App() {
             data.error || 'Could not generate a fresh question set. Please try again.'
           );
         }
-        return data.questions;
+        return data.questions.filter((item) => {
+          const norm = normalizeStem(item.q);
+          if (!norm || seenNorms.has(norm)) return false;
+          seenNorms.add(norm);
+          return true;
+        });
       };
 
-      const batch1 = await fetchBatch(
-        10,
-        currentQuestions.slice(0, 6).map((q) => q.q)
-      );
-      const batch2 = await fetchBatch(
-        10,
-        batch1.slice(0, 6).map((q) => q.q)
-      );
+      const existingStems = existingQuestionsAll.map((q) => q.q);
+      const batch1 = await fetchBatch(10, existingStems);
+      const batch2 = await fetchBatch(10, [...existingStems, ...batch1.map((q) => q.q)]);
       const newQuestions = [...batch1, ...batch2].slice(0, 20);
+
+      if (newQuestions.length === 0) {
+        throw new Error('Could not find non-repeating AI questions. Please try again.');
+      }
 
       setAiGeneratedSets((prev) => {
         const existingForTopic = prev[targetTopicId] ?? [];
@@ -495,67 +509,26 @@ export default function App() {
       }));
 
       showToast(
-        `Generated fresh AI Set ${nextSetNum} (${newQuestions.length} Qs) for ${currentTopic.title}!`,
+        `Generated ${newQuestions.length} brand-new non-repeating Qs (AI Set ${nextSetNum}) for ${currentTopic.title}!`,
         'emerald'
       );
     } catch (err) {
       const msg =
         err instanceof Error && err.message
           ? err.message
-          : 'Could not generate an AI set right now. Try "Shuffle 20-Q Mix" for an instant set!';
+          : 'Could not generate a fresh AI set right now. Try again or open Unnati 200-Q Mock!';
       showToast(msg, 'rose');
     } finally {
       setIsGeneratingSet(false);
     }
   }, [
-    currentQuestions,
+    aiExtraSets,
     currentSubject.name,
     currentTopic.desc,
     currentTopic.id,
-    currentTopic.title,
-    isGeneratingSet,
-    showToast,
-    topicQuestionSets.length,
-  ]);
-
-  const handleCreateShuffleMixSet = useCallback(() => {
-    const targetTopicId = currentTopic.id;
-    const nextSetNum = topicQuestionSets.length + 1;
-    const pool = [currentTopic.questions, ...predefinedExtraSets].flat();
-    const shuffled = [...pool];
-    for (let i = shuffled.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-    }
-    const mixedSet = shuffled.slice(0, 20);
-
-    setAiGeneratedSets((prev) => {
-      const existingForTopic = prev[targetTopicId] ?? [];
-      const updated = {
-        ...prev,
-        [targetTopicId]: [...existingForTopic, mixedSet],
-      };
-      try {
-        localStorage.setItem(AI_SETS_STORAGE_KEY, JSON.stringify(updated));
-      } catch {
-        // Ignore storage quota errors
-      }
-      return updated;
-    });
-
-    setSelectedVariantByTopic((prev) => ({
-      ...prev,
-      [targetTopicId]: nextSetNum - 1,
-    }));
-
-    showToast(
-      `Created Shuffle Mix Set ${nextSetNum} (20 verified Qs from 80-Q bank) for ${currentTopic.title}!`,
-      'cyan'
-    );
-  }, [
-    currentTopic.id,
     currentTopic.questions,
     currentTopic.title,
+    isGeneratingSet,
     predefinedExtraSets,
     showToast,
     topicQuestionSets.length,
@@ -572,22 +545,36 @@ export default function App() {
     }
   }, [activeSubjectIdx, activeTopicIdx, currentSubject.topics.length, handleSelectTopic, showToast]);
 
-  const handleAskAiForQuestion = useCallback((question: SyllabusQuestion, qIdx: number) => {
-    const optionsText =
-      question.type === 'mcq'
-        ? `\nOptions:\n${question.opts.map((opt, idx) => `${LETTERS[idx]}. ${opt}`).join('\n')}`
+  const handleAskAiForQuestion = useCallback(
+    (
+      question: SyllabusQuestion,
+      qIdx: number,
+      customCtx?: { subject?: string; topic?: string }
+    ) => {
+      const optionsText =
+        question.type === 'mcq'
+          ? `\nOptions:\n${question.opts.map((opt, idx) => `${LETTERS[idx]}. ${opt}`).join('\n')}`
+          : '';
+      const headerLine = customCtx?.subject
+        ? `(${customCtx.subject}${customCtx.topic ? ` - ${customCtx.topic}` : ''}) `
         : '';
-    const prompt = `Please give me the complete step-by-step solution in easy language for Q${qIdx + 1}:\n\n${question.q}${optionsText}`;
-    setExternalDoubt({
-      id: Date.now(),
-      prompt,
-      questionSummary: `Q${qIdx + 1}: ${question.q} (Concept: ${question.concept})`,
-    });
-  }, []);
+      const prompt = `Please give me the complete step-by-step solution in easy language for ${headerLine}Q${qIdx + 1}:\n\n${question.q}${optionsText}`;
+      setExternalDoubt({
+        id: Date.now(),
+        prompt,
+        questionSummary: `Q${qIdx + 1}: ${question.q} (Concept: ${question.concept})`,
+      });
+    },
+    []
+  );
 
   const handleConsumeExternalDoubt = useCallback(() => {
     setExternalDoubt(null);
   }, []);
+
+  if (activeView === 'unnati') {
+    return <UnnatiMockTest onBackHome={() => setActiveView('practice')} />;
+  }
 
   const masteryRecord = topicMastery[currentTopic.id];
   let statusPillText = 'Untested';
@@ -607,6 +594,7 @@ export default function App() {
         totalTopics={totalTopics}
         onToggleMobileSidebar={() => setIsMobileSidebarOpen((v) => !v)}
         onOpenSyllabusModal={() => setIsSyllabusModalOpen(true)}
+        onOpenUnnati={() => setActiveView('unnati')}
       />
 
       {/* MAIN WORKSPACE LAYOUT */}
@@ -732,12 +720,11 @@ export default function App() {
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={handleCreateShuffleMixSet}
-                  title="Instantly create a shuffled 20-question test from the 80 verified questions in this chapter (zero wait)"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-xs font-bold transition cursor-pointer"
+                  onClick={() => setActiveView('unnati')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 text-xs font-bold transition cursor-pointer"
                 >
-                  <Shuffle className="w-3.5 h-3.5 text-cyan-700" />
-                  <span>Shuffle 20-Q Mix</span>
+                  <Clock className="w-3.5 h-3.5 text-amber-700" />
+                  <span>Unnati 200-Q Mock</span>
                 </button>
                 <button
                   type="button"
